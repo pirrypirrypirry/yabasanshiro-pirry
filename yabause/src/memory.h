@@ -362,6 +362,7 @@ extern "C" {
   static INLINE void DummyWriteLong(Dummy UNUSED * d, u32 UNUSED a, u32 UNUSED v) {}
 
   void MappedMemoryInit(void);
+  void MappedMemoryCartRemap(void);
   u8 FASTCALL MappedMemoryReadByte(u32 addr, u32 * cycle);
   u16 FASTCALL MappedMemoryReadWord(u32 addr, u32 * cycle);
   u32 FASTCALL MappedMemoryReadLong(u32 addr, u32 * cycle);

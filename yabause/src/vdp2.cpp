@@ -176,6 +176,61 @@ static int vdp1_manualerase_armed = 0;  // emulation thread: armed until the nex
    Like manualerase, the erase is carried by a persistent flag into the swap field. */
 int g_vbe_armed = 0;              /* persists until the next swap field */
 
+/* VDP1 list that loops without END (Die Hard Trilogy jumps from command 0 back to 0). Real hardware stays
+   busy and sends no draw end until the list changes; a fake draw end here hung DHT's slave SH-2 restart.
+   Loop = address seen twice outside a subroutine, or 40000 commands without END. */
+int g_drawend_endless = 0;
+static unsigned char s_endless_seen[16384 / 8];
+extern "C" int Vdp1ListEndless(void) {
+  if (Vdp1Ram == NULL) return 0;
+  memset(s_endless_seen, 0, sizeof(s_endless_seen));
+  u32 addr = 0, ret = 0; int has_ret = 0;
+  for (int i = 0; i < 40000; i++) {
+    const u32 a = addr & 0x7FFE0;
+    const u16 ctrl = T1ReadWord(Vdp1Ram, a);
+    if (ctrl & 0x8000) return 0;                                  /* END reached */
+    if (!has_ret) {
+      const u32 k = a >> 5;
+      if (s_endless_seen[k >> 3] & (1u << (k & 7))) return 1;     /* loop */
+      s_endless_seen[k >> 3] |= (unsigned char)(1u << (k & 7));
+    }
+    switch ((ctrl >> 12) & 3) {
+      case 0: addr = a + 0x20; break;
+      case 1: addr = (u32)T1ReadWord(Vdp1Ram, a + 2) * 8; break;
+      case 2: if (!has_ret) { ret = a + 0x20; has_ret = 1; } addr = (u32)T1ReadWord(Vdp1Ram, a + 2) * 8; break;
+      default: if (has_ret) { addr = ret; has_ret = 0; } else addr = a + 0x20; break;
+    }
+  }
+  return 1;
+}
+/* 1 while the endless list is still running */
+static int DrawEndStillEndless(void) {
+  if (!g_drawend_endless) return 0;
+  if (Vdp1ListEndless()) return 1;
+  g_drawend_endless = 0;
+  return 0;
+}
+/* List with only clip/coordinate commands before END (max 16 commands, no call/return). */
+static int Vdp1ListDrawsNothing(void) {
+  if (Vdp1Ram == NULL) return 0;
+  u32 addr = 0;
+  for (int i = 0; i < 16; i++) {
+    const u16 ctrl = T1ReadWord(Vdp1Ram, addr & 0x7FFFF);
+    if (ctrl & 0x8000) return 1;
+    const u16 jp = (ctrl >> 12) & 7;
+    if (!(jp & 4)) {
+      const u16 cmd = ctrl & 0x000F;
+      if (cmd != 0x8 && cmd != 0x9 && cmd != 0xA) return 0;
+    }
+    switch (jp & 3) {
+      case 0: addr += 0x20; break;
+      case 1: addr = (u32)T1ReadWord(Vdp1Ram, (addr + 2) & 0x7FFFF) * 8; break;
+      default: return 0;
+    }
+  }
+  return 0;
+}
+
 /* Idle-loop skips of the master SH-2 (DynarecSh2.cpp), read once per second. */
 extern unsigned int g_ls46_m;
 
@@ -1213,9 +1268,22 @@ void Vdp2HBlankIN(void) {
 using std::atomic;
 extern atomic<int> vdp1_clock;
 
+/* PTMR=2: VDP1 swaps at VBlank-OUT and an empty list finishes a few cycles later (same in Mednafen and Ymir).
+   Our regular draw end comes ~45 lines late, which hit DHT's slave SH-2 restart, so for an empty list in
+   1-cycle mode send it at line 0. The regular path then skips its own. */
+int g_drawend_sent_early = 0;
+static void DrawEndAtVblankOut(void) {
+  g_drawend_sent_early = 0;
+  if (Vdp1Regs->PTMR != 2 || (Vdp1Regs->FBCR & 0x03) > 1 || yabsys.wait_line_count != -1) return;
+  if (!Vdp1ListDrawsNothing()) return;
+  ScuSendDrawEnd();
+  Vdp1Regs->EDSR |= 2;
+  g_drawend_sent_early = 1;
+}
 
 void Vdp2HBlankOUT(void) {
   int i;
+  if (yabsys.LineCount == 0) DrawEndAtVblankOut();
   if (yabsys.LineCount < yabsys.VBlankLineCount)
   {
     ScuRemoveHBlankIN();   /* only visible lines (upstream fix) */
@@ -1394,6 +1462,7 @@ void Vdp2HBlankOUT(void) {
       if (Vdp1External.frame_change_plot == 1) {
         yabsys.wait_line_count += 45;
         yabsys.wait_line_count %= yabsys.VBlankLineCount;
+        g_drawend_endless = Vdp1ListEndless();
         FRAMELOG("SET Vdp1 end wait at %d", yabsys.wait_line_count);
       }
     }
@@ -1418,13 +1487,14 @@ void Vdp2HBlankOUT(void) {
 
   }
   if (yabsys.wait_line_count != -1 && yabsys.LineCount == yabsys.wait_line_count) {
-      if (Vdp1External.status == VDP1_STATUS_IDLE) {
+      if (Vdp1External.status == VDP1_STATUS_IDLE && !DrawEndStillEndless()) {
         FRAMELOG("**WAIT START %d %d**", yabsys.wait_line_count, YaGetQueueSize(vdp1_rcv_evqueue));
         YabWaitEventQueue(vdp1_rcv_evqueue); // sync VOUT
         YabClearEventQueue(vdp1_rcv_evqueue);
         FRAMELOG("**WAIT END**");
         FrameProfileAdd("DirectDraw sync");        
-        ScuSendDrawEnd();
+        if (!g_drawend_sent_early) ScuSendDrawEnd();   /* already sent at line 0 */
+        g_drawend_sent_early = 0;
         FRAMELOG("Vdp1Draw end at %d line EDSR=%02X", yabsys.LineCount, Vdp1Regs->EDSR);
         yabsys.wait_line_count = -1;
         Vdp1Regs->EDSR |= 2;

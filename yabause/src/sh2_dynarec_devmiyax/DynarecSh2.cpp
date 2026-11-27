@@ -68,6 +68,19 @@ extern "C" unsigned long long g_sync_cycles[2];   /* DynarecSh2CInterface.cpp */
    adaptive mode below. Defined outside the anonymous namespace (external
    linkage); own cache line, the slave runs on another core. */
 alignas(64) unsigned int g_ls46_m = 0;
+/* An idle loop that polls sound RAM waits for the 68k sound driver. Skipping it lets emulated time run
+   ahead of the real-time sound thread (Need for Speed stalls when braking), so keep emulating and yield
+   briefly instead, at most SOUND_WAIT_BUDGET times per second. */
+extern "C" volatile int g_sound_ram_read;
+#define SOUND_WAIT_US 20
+#define SOUND_WAIT_BUDGET 300u
+static unsigned int g_sound_wait_n = 0; static time_t g_sound_wait_t = 0;
+static void SoundMailboxWait(void) {
+  const time_t t = time(NULL);
+  if (t != g_sound_wait_t) { g_sound_wait_n = 0; g_sound_wait_t = t; }
+  if (g_sound_wait_n < SOUND_WAIT_BUDGET) YabThreadUSleep(SOUND_WAIT_US);
+  g_sound_wait_n++;
+}
 
 /* Adaptive first-slice rule (see Execute()), switched once per second in
    vdp2.cpp. Defined before `namespace {` for external linkage. */
@@ -2367,6 +2380,10 @@ __attribute__((always_inline)) inline int DynarecSh2::Execute(){
     if (in_block) {
       /* The only real idle-loop skip. loopskip_cnt_ also counts several
          BIOS/undecoded returns, so this is the counter to use for skips. */
+      if (!is_slave_) {   /* sound RAM poll, don't skip */
+        const int sound_read = g_sound_ram_read; g_sound_ram_read = 0;
+        if (sound_read) { SoundMailboxWait(); return 0; }
+      }
       if (!is_slave_) g_ls46_m++;   /* feeds the adaptive first-slice rule (vdp2.cpp) */
       return IN_INFINITY_LOOP;
     } else {

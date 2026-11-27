@@ -49,7 +49,8 @@ extern "C" {
 #endif
 
 #define YGL_TESS_COUNT (8)
-#define YGL_MAX_NEED_BUFFER (12*YGL_TESS_COUNT*YGL_TESS_COUNT)
+#define YGL_TESS_MAX (16)   /* max subdivision for distorted quads */
+#define YGL_MAX_NEED_BUFFER (12*YGL_TESS_MAX*YGL_TESS_MAX)
 
 typedef struct 
 {

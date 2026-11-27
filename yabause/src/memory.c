@@ -601,6 +601,17 @@ static void FillMemoryArea(unsigned short start, unsigned short end,
 
 //////////////////////////////////////////////////////////////////////////////
 
+/* Re-map CS0 after CartListApply swapped the cartridge (MappedMemoryInit ran before the swap). */
+void MappedMemoryCartRemap(void)
+{
+   FillMemoryArea(0x200, 0x3FF, CartridgeArea->Cs0ReadByte,
+                                CartridgeArea->Cs0ReadWord,
+                                CartridgeArea->Cs0ReadLong,
+                                CartridgeArea->Cs0WriteByte,
+                                CartridgeArea->Cs0WriteWord,
+                                CartridgeArea->Cs0WriteLong);
+}
+
 void MappedMemoryInit()
 {
    // Initialize everyting to unhandled to begin with

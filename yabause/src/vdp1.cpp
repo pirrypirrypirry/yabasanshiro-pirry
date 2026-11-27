@@ -550,6 +550,8 @@ extern "C" void Vdp1MarkRenderDispatched(void);
 
 //////////////////////////////////////////////////////////////////////////////
 
+extern "C" int Vdp1ListEndless(void);   /* vdp2.cpp */
+
 extern "C" void FASTCALL Vdp1WriteWord(u32 addr, u16 val) {
   addr &= 0xFF;
   switch(addr) {
@@ -591,6 +593,10 @@ extern "C" void FASTCALL Vdp1WriteWord(u32 addr, u16 val) {
         yabsys.wait_line_count = yabsys.LineCount + 50;
         yabsys.wait_line_count %= yabsys.MaxLineCount;
         if (yabsys.wait_line_count == 5) { yabsys.wait_line_count = 4; }
+        { /* direct draw gets its own draw end */
+          extern int g_drawend_sent_early; g_drawend_sent_early = 0;
+          extern int g_drawend_endless;
+          g_drawend_endless = Vdp1ListEndless(); }
         FRAMELOG("SET DIRECT WAIT %d", yabsys.wait_line_count);
         /* Take the snapshot here as well; no render is active at this point, so a
            single buffer is sufficient as in the VBlank-OUT path. */

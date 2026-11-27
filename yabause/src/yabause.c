@@ -183,6 +183,39 @@ YabEventQueue * q_scsp_frame_start;
 YabEventQueue * q_scsp_finish;
 
 
+/* Games that don't work with the default 4 MB RAM cart (from Mednafen ss/db.c cartdb[]):
+   Die Hard Trilogy hangs with any RAM cart -> none. Real Bout Garou Densetsu (and its demo, which shares
+   the ID with other discs, so match the name too) and Samurai Spirits Amakusa Kourin -> 1 MB.
+   Matched by product ID, swapped right after Cs2Init before the game runs. */
+static void CartListApply(yabauseinit_struct *init)
+{
+   static const struct { const char *id; const char *name; int type; } list[] = {
+      { "GS-9123",  NULL,        CART_NONE      },
+      { "T-16103H", NULL,        CART_NONE      },
+      { "T-3105G",  NULL,        CART_DRAM8MBIT },
+      { "T-99901G", "REAL BOUT", CART_DRAM8MBIT },
+      { "T-3116G",  NULL,        CART_DRAM8MBIT },
+   };
+   unsigned i;
+   if (init->carttype != CART_DRAM32MBIT || cdip == NULL) return;
+   memset(cdip->system, 0, sizeof(cdip->system));
+   Cs2GetIP(0);
+   if (memcmp(cdip->system, "SEGA SEGASATURN", 15) != 0) return;
+   for (i = 0; i < sizeof(list) / sizeof(list[0]); i++) {
+      if (strcmp(cdip->itemnum, list[i].id) != 0) continue;
+      if (list[i].name && strncmp(cdip->gamename, list[i].name, strlen(list[i].name)) != 0) continue;
+      CartDeInit();
+      if (CartInit(init->cartpath, list[i].type) != 0) {
+         CartInit(init->cartpath, CART_DRAM32MBIT);
+         MappedMemoryCartRemap();
+         return;
+      }
+      MappedMemoryCartRemap();
+      Cs2Area->carttype = list[i].type;
+      return;
+   }
+}
+
 int YabauseInit(yabauseinit_struct *init)
 {
 
@@ -305,6 +338,7 @@ int YabauseInit(yabauseinit_struct *init)
       YabSetError(YAB_ERR_CANNOTINIT, _("CS2"));
       return -1;
    }
+   CartListApply(init);
 
    if (ScuInit() != 0)
    {

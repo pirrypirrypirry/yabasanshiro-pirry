@@ -2325,6 +2325,10 @@ const GLchar Yglprg_vdp2_drawfb_cram_f[] =
 const GLchar Yglprg_vdp2_drawfb_cram_no_color_col_f[]    = " fragColor.a = 1.0; \n";
 
 const GLchar Yglprg_vdp2_drawfb_cram_destalpha_col_f[] = " fragColor.a = u_alpha[((additional>>3)&0x07)]; \n";
+/* Destination alpha with SPCCCS=3: MSB_OFF draws non-MSB pixels opaque, MSB_ON the MSB pixels blended. */
+const GLchar Yglprg_vdp2_drawfb_cram_destalpha_msboff_col_f[] = " if( txcol.a != 0.0 ){ discard; } fragColor.a = 1.0; \n";
+const GLchar Yglprg_vdp2_drawfb_cram_destalpha_msbon_col_f[] = " if( txcol.a == 0.0 ){ discard; } fragColor.a = u_alpha[((additional>>3)&0x07)]; \n";
+int g_destmsb_pass = 0;   /* 0 off, 1 non-MSB pass, 2 MSB pass */
 
 const GLchar Yglprg_vdp2_drawfb_cram_less_color_col_f[]  = " if( depth <= u_cctl ){ fragColor.a = u_alpha[((additional>>3)&0x07)]; }else{ fragColor.a = 1.0; } \n ";
 const GLchar Yglprg_vdp2_drawfb_cram_equal_color_col_f[] = " if( depth == u_cctl ){ fragColor.a = u_alpha[((additional>>3)&0x07)]; }else{ fragColor.a = 1.0; } \n ";
@@ -2587,6 +2591,8 @@ const GLchar Yglprg_vdp2_drawfb_cram_destalpha_col_hblank_f[] =
 //const GLchar * pYglprg_vdp2_drawfb_f[] = {Yglprg_vdp2_drawfb_f, NULL};
 const GLchar * pYglprg_vdp2_drawfb_f[] = { Yglprg_vdp2_drawfb_cram_f, Yglprg_vdp2_drawfb_cram_no_color_col_f, Yglprg_vdp2_drawfb_cram_eiploge_f, NULL };
 const GLchar * pYglprg_vdp2_drawfb_destalpha_f[] = { Yglprg_vdp2_drawfb_cram_f, Yglprg_vdp2_drawfb_cram_destalpha_col_f, Yglprg_vdp2_drawfb_cram_eiploge_f, NULL };
+const GLchar * pYglprg_vdp2_drawfb_destalpha_msboff_f[] = { Yglprg_vdp2_drawfb_cram_f, Yglprg_vdp2_drawfb_cram_destalpha_msboff_col_f, Yglprg_vdp2_drawfb_cram_eiploge_f, NULL };
+const GLchar * pYglprg_vdp2_drawfb_destalpha_msbon_f[] = { Yglprg_vdp2_drawfb_cram_f, Yglprg_vdp2_drawfb_cram_destalpha_msbon_col_f, Yglprg_vdp2_drawfb_cram_eiploge_f, NULL };
 
 
 const GLchar * pYglprg_vdp2_drawfb_less_color_col_f[] = { Yglprg_vdp2_drawfb_cram_f, Yglprg_vdp2_drawfb_cram_less_color_col_f, Yglprg_vdp2_drawfb_cram_eiploge_f, NULL };
@@ -2679,6 +2685,10 @@ int YglInitDrawFrameBufferShaders() {
 
   if (YglInitShader(PG_VDP2_DRAWFRAMEBUFF_DESTALPHA, pYglprg_vdp2_drawfb_v, pYglprg_vdp2_drawfb_destalpha_f, 3, NULL, NULL, NULL) != 0) { return -1; }
   Ygl_initDrawFrameBuffershader(PG_VDP2_DRAWFRAMEBUFF_DESTALPHA);
+  if (YglInitShader(PG_VDP2_DRAWFRAMEBUFF_DESTALPHA_MSB_OFF, pYglprg_vdp2_drawfb_v, pYglprg_vdp2_drawfb_destalpha_msboff_f, 3, NULL, NULL, NULL) != 0) { return -1; }
+  Ygl_initDrawFrameBuffershader(PG_VDP2_DRAWFRAMEBUFF_DESTALPHA_MSB_OFF);
+  if (YglInitShader(PG_VDP2_DRAWFRAMEBUFF_DESTALPHA_MSB_ON, pYglprg_vdp2_drawfb_v, pYglprg_vdp2_drawfb_destalpha_msbon_f, 3, NULL, NULL, NULL) != 0) { return -1; }
+  Ygl_initDrawFrameBuffershader(PG_VDP2_DRAWFRAMEBUFF_DESTALPHA_MSB_ON);
 
   // color calcurate rate
   if (YglInitShader(PG_VDP2_DRAWFRAMEBUFF_LESS_CCOL, pYglprg_vdp2_drawfb_v, pYglprg_vdp2_drawfb_less_color_col_f, 3, NULL, NULL, NULL) != 0) { return -1; }
@@ -2995,7 +3005,8 @@ void Ygl_uniformVDP2DrawFramebuffer(void * p, float from, float to, float * offs
        } else { // Destination Alpha Mode
 
          if (SPLCEN == 0) { // No Line Color Insertion
-           pgid = PG_VDP2_DRAWFRAMEBUFF_DESTALPHA;
+           pgid = (g_destmsb_pass == 1) ? PG_VDP2_DRAWFRAMEBUFF_DESTALPHA_MSB_OFF :
+                  (g_destmsb_pass == 2) ? PG_VDP2_DRAWFRAMEBUFF_DESTALPHA_MSB_ON : PG_VDP2_DRAWFRAMEBUFF_DESTALPHA;
          }
          else {
            switch (SPCCCS)

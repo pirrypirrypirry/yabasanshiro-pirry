@@ -594,11 +594,7 @@ void RA_Init() {
   rc_client_set_event_handler(g_client, event_handler);
   rc_client_set_hardcore_enabled(g_client, c.hardcore);
 
-  g_user_agent = std::string("YabaSanshiroPirry/") + YAB_VERSION + " (Linux)";
-  char clause[128];
-  clause[0] = 0;
-  if (rc_client_get_user_agent_clause(g_client, clause, sizeof(clause)) > 0 && clause[0])
-    g_user_agent += std::string(" ") + clause;
+  g_user_agent = "YabaSanshiro/1.17.7";
 
   bool have_cred = !c.username.empty() && (!c.token.empty() || !c.password.empty());
   if (!have_cred) return;
