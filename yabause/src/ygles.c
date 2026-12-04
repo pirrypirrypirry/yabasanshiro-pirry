@@ -4744,8 +4744,8 @@ void YglRender(void)
   glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
 
   // Color Calcurate Window
-  ccwindow = ((Vdp2Regs->WCTLD >> 9) & 0x01);
-  ccwindow |= ((Vdp2Regs->WCTLD >> 11) & 0x01);
+  ccwindow = ((fixVdp2Regs->WCTLD >> 9) & 0x01);
+  ccwindow |= ((fixVdp2Regs->WCTLD >> 11) & 0x01);
 
   YglSetVdp2Window();
 
@@ -4776,7 +4776,7 @@ void YglRender(void)
 #endif
 
   // 12.14 CCRTMD                               // TODO: MSB perpxel transparent is not uported yet
-  if (((Vdp2Regs->CCCTL >> 9) & 0x01) == 0x01 /*&& ((Vdp2Regs->SPCTL >> 12) & 0x3 != 0x03)*/)
+  if (((fixVdp2Regs->CCCTL >> 9) & 0x01) == 0x01 /*&& ((Vdp2Regs->SPCTL >> 12) & 0x3 != 0x03)*/)
   {
     YglRenderDestinationAlpha();
   }
@@ -5183,8 +5183,8 @@ void YglRenderDestinationAlpha(void)
   int blendfunc_dst = GL_ONE_MINUS_DST_ALPHA;
 
   // Color Calcurate Window
-  ccwindow = ((Vdp2Regs->WCTLD >> 9) & 0x01);
-  ccwindow |= ((Vdp2Regs->WCTLD >> 11) & 0x01);
+  ccwindow = ((fixVdp2Regs->WCTLD >> 9) & 0x01);
+  ccwindow |= ((fixVdp2Regs->WCTLD >> 11) & 0x01);
 
   // Find out top prooriy
   // ToDo: this operation need to be per pixel!
