@@ -936,6 +936,45 @@ int Cs2ForceCloseTray( int coreid, const char * cdpath ){
 
 //////////////////////////////////////////////////////////////////////////////
 
+/* Reset Selector clears the sector buffer at once but reports ESEL later. The drive keeps playing in between,
+   so a sector of the old read could end up in front of the next file. Clear again when the command ends. */
+static int reset_selector_pending = 0;
+
+static void Cs2ClearPartitions(void)
+{
+     u32 i, i2;
+
+     // reset partitions buffer data
+     Cs2Area->isbufferfull = 0;
+
+     // clear partitions
+     for (i = 0; i < MAX_SELECTORS; i++)
+     {
+        Cs2Area->partition[i].size = -1;
+        Cs2Area->partition[i].numblocks = 0;
+
+        for (i2 = 0; i2 < MAX_BLOCKS; i2++)
+        {
+           Cs2Area->partition[i].block[i2] = NULL;
+           Cs2Area->partition[i].blocknum[i2] = 0xFF;
+        }
+     }
+
+     // clear blocks
+     for (i = 0; i < MAX_BLOCKS; i++)
+     {
+        Cs2Area->block[i].size = -1;
+        memset(Cs2Area->block[i].data, 0, 2352);
+     }
+
+     /* All blocks were freed above, so the free block counter must be reset too;
+        otherwise the buffer would eventually report full and halt the CD block. */
+     Cs2Area->blockfreespace = MAX_BLOCKS;
+
+     Cs2Area->isonesectorstored = 0;
+     Cs2Area->datatranstype = CDB_DATATRANSTYPE_INVALID;
+}
+
 void Cs2Exec(u32 timing) {
    Cs2Area->_statuscycles += timing * 3;
    Cs2Area->_periodiccycles += timing * 3;
@@ -944,6 +983,11 @@ void Cs2Exec(u32 timing) {
    if( Cs2Area->_command_execlock > 0  ){
       Cs2Area->_command_execlock -= timing;
       if (Cs2Area->_command_execlock <= 0) {
+        if (reset_selector_pending) {
+          reset_selector_pending = 0;
+          if (Cs2Area->blockfreespace != MAX_BLOCKS)
+            Cs2ClearPartitions();
+        }
         Cs2SetIRQ(Cs2Area->_delay_irq);
       }
    }
@@ -2204,7 +2248,7 @@ void Cs2GetFilterConnection(void) {
 
 void Cs2ResetSelector(void) {
   // still needs a bit of work
-  u32 i, i2;
+  u32 i;
 
   if ((Cs2Area->reg.CR1 & 0xFF) == 0)
   {
@@ -2279,35 +2323,8 @@ void Cs2ResetSelector(void) {
 
   if (Cs2Area->reg.CR1 & 0x4)
   {
-     // reset partitions buffer data
-     Cs2Area->isbufferfull = 0;
-
-     // clear partitions
-     for (i = 0; i < MAX_SELECTORS; i++)
-     {
-        Cs2Area->partition[i].size = -1;
-        Cs2Area->partition[i].numblocks = 0;
-
-        for (i2 = 0; i2 < MAX_BLOCKS; i2++)
-        {
-           Cs2Area->partition[i].block[i2] = NULL;
-           Cs2Area->partition[i].blocknum[i2] = 0xFF;
-        }
-     }
-
-     // clear blocks
-     for (i = 0; i < MAX_BLOCKS; i++)
-     {
-        Cs2Area->block[i].size = -1;
-        memset(Cs2Area->block[i].data, 0, 2352);
-     }
-
-     /* All blocks were freed above, so the free block counter must be reset too;
-        otherwise the buffer would eventually report full and halt the CD block. */
-     Cs2Area->blockfreespace = MAX_BLOCKS;
-
-     Cs2Area->isonesectorstored = 0;
-     Cs2Area->datatranstype = CDB_DATATRANSTYPE_INVALID;
+     Cs2ClearPartitions();
+     reset_selector_pending = 1;
   }
 
   doCDReport(Cs2Area->status);

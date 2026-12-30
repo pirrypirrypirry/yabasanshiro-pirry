@@ -1081,6 +1081,14 @@ bool InputManager::parseEventMenu(const SDL_Event& ev ){
       evstr.clear();
       if( cfg != NULL ){
         evstr = cfg->getMappedTo(Input(ev.jaxis.which, TYPE_AXIS, ev.jaxis.axis, normValue, false));
+        /* The stick directions are called "leftanalogright" and so on, but the menu
+           searches the name for "left" and "right". Remove the name of the stick,
+           otherwise right on the left stick counts as left. */
+        for( auto & name : evstr ){
+          for( const std::string stick : { "leftanalog", "rightanalog" } ){
+            if( name.compare(0, stick.size(), stick) == 0 && name.size() > stick.size() ) name.erase(0, stick.size());
+          }
+        }
       }
       if( evstr.size() > 0 ){
         menu_layer_->keyboardEvent(evstr[0],0,normValue,0);
@@ -1201,6 +1209,20 @@ bool InputManager::parseEventMenu(const SDL_Event& ev ){
 
 bool InputManager::parseEvent(const SDL_Event& ev)
 {
+  /* Select+Start = quit as soon as both held, in any order, also from the menu. */
+  if( ev.type == SDL_JOYBUTTONDOWN ){
+    for( size_t i=0; i<menu_inputs_.size(); i++ ){
+      const int select = (int)menu_inputs_[i].select_button_;
+      const int start = (int)menu_inputs_[i].start_button_;
+      if( ev.jbutton.which != menu_inputs_[i].select_device_ || select < 0 || start < 0 || select == start ) continue;
+      if( ev.jbutton.button != select && ev.jbutton.button != start ) continue;
+      SDL_Joystick *joy = SDL_JoystickFromInstanceID(ev.jbutton.which);
+      if( joy && SDL_JoystickGetButton(joy, select) && SDL_JoystickGetButton(joy, start) ){
+        SDL_Event qev = {}; qev.type = SDL_QUIT; SDL_PushEvent(&qev);
+        return true;
+      }
+    }
+  }
   if( this->menu_layer_) {
     return parseEventMenu(ev);
   }
@@ -1211,15 +1233,6 @@ bool InputManager::parseEvent(const SDL_Event& ev)
     for( int i=0; i<menu_inputs_.size(); i++  ){
          if( ev.jbutton.button == menu_inputs_[i].select_button_ && 
              ev.jbutton.which == menu_inputs_[i].select_device_ ){
-        /* Select+Start = quit: if Start is held when Select is released, exit
-           cleanly instead of opening the menu. */
-        SDL_Joystick *jy_quit = SDL_JoystickFromInstanceID(ev.jbutton.which);
-        bool start_held = jy_quit && (int)menu_inputs_[i].start_button_ >= 0 &&
-            SDL_JoystickGetButton(jy_quit, menu_inputs_[i].start_button_);
-        if (start_held) {
-          SDL_Event qev = {}; qev.type = SDL_QUIT; SDL_PushEvent(&qev);
-          return true;
-        }
         SDL_Event event = {};
         event.type = showmenu_;
         event.user.code = 0;

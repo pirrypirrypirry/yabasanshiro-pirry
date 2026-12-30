@@ -1813,8 +1813,12 @@ int YabLoadStateStream(FILE *fp)
    yread(&check, (void *)&temp, sizeof(int), 1, fp);
    yread(&check, (void *)&temp32, sizeof(u32), 1, fp);
    yread(&check, (void *)&yabsys.CurSH2FreqType, sizeof(int), 1, fp);
-   yread(&check, (void *)&yabsys.IsPal, sizeof(int), 1, fp);
-   YabauseChangeTiming(yabsys.CurSH2FreqType);
+   /* The 50/60 Hz setting of the game wins over the one stored in the save state. */
+   {
+      int saved_format;
+      yread(&check, (void *)&saved_format, sizeof(int), 1, fp);
+   }
+   YabauseSetVideoFormat(yabsys.IsPal);
    yabsys.UsecFrac = (temp32 << YABSYS_TIMING_BITS) * temp / 10;
 
    if (headerversion > 1) {

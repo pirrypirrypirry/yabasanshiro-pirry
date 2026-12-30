@@ -3972,6 +3972,9 @@ void YglRenderVDP1(void)
   }
 
   level->prgcurrent = 0;
+  /* Rendering starts with the full scissor and without stencil, so the next list has to
+     set its user clip again. YglReset does not run when the VDP2 frame is skipped. */
+  level->uclipcurrent = 0;
 
   if (_Ygl->sync != 0)
   {
@@ -3999,18 +4002,19 @@ void YglNeedToUpdateWindow()
   _Ygl->bUpdateWindow = 1;
 }
 
+extern Vdp2 *fixVdp2Regs;
 void YglSetVdp2Window()
 {
   int bwin0, bwin1, bspwin;
   // if( _Ygl->bUpdateWindow && (_Ygl->win0_vertexcnt != 0 || _Ygl->win1_vertexcnt != 0 ) )
 
-  bwin0 = (Vdp2Regs->WCTLC >> 9) & 0x01;
-  bwin1 = (Vdp2Regs->WCTLC >> 11) & 0x01;
+  bwin0 = (fixVdp2Regs->WCTLC >> 9) & 0x01;
+  bwin1 = (fixVdp2Regs->WCTLC >> 11) & 0x01;
   /* Sprite window enable. WCTLC bit 13 is used on purpose: reading SPCTL (as the software
      renderer and vanilla 1.20.37 do) produces tile garbage in this renderer (seen in
      Kingdom Grandprix). Must stay consistent with the matching `bwinsp` setting further
      below, since both determine the same sprite window. */
-  bspwin = ((Vdp2Regs->WCTLC >> 13) & 0x01);
+  bspwin = ((fixVdp2Regs->WCTLC >> 13) & 0x01);
   if ((_Ygl->win0_vertexcnt != 0 || _Ygl->win1_vertexcnt != 0 || bspwin))
   {
 
@@ -4353,22 +4357,22 @@ void YglRenderFrameBuffer(int from, int to)
 
 
   // Window Mode
-  bwin0 = (Vdp2Regs->WCTLC >> 9) & 0x01;
-  logwin0 = (Vdp2Regs->WCTLC >> 8) & 0x01;
-  bwin1 = ((Vdp2Regs->WCTLC >> 11) & 0x01) << 1;
-  logwin1 = ((Vdp2Regs->WCTLC >> 10) & 0x01) << 1;
+  bwin0 = (fixVdp2Regs->WCTLC >> 9) & 0x01;
+  logwin0 = (fixVdp2Regs->WCTLC >> 8) & 0x01;
+  bwin1 = ((fixVdp2Regs->WCTLC >> 11) & 0x01) << 1;
+  logwin1 = ((fixVdp2Regs->WCTLC >> 10) & 0x01) << 1;
   /* Second place that determines the sprite window; reads WCTLC>>13 like the first one in
      YglSetVdp2Window. Never change one without the other. */
-  bwinsp = ((Vdp2Regs->WCTLC >> 13) & 0x01) << 2;
-  logwinsp = (((Vdp2Regs->WCTLC >> 12) & 0x01) ? 0 : 1) << 2; // Invarse?
+  bwinsp = ((fixVdp2Regs->WCTLC >> 13) & 0x01) << 2;
+  logwinsp = (((fixVdp2Regs->WCTLC >> 12) & 0x01) ? 0 : 1) << 2; // Invarse?
 
-  winmode = (Vdp2Regs->WCTLC >> 15) & 0x01;
+  winmode = (fixVdp2Regs->WCTLC >> 15) & 0x01;
 
-  int bwin_cc0 = (Vdp2Regs->WCTLD >> 9) & 0x01;
-  int logwin_cc0 = (Vdp2Regs->WCTLD >> 8) & 0x01;
-  int bwin_cc1 = (Vdp2Regs->WCTLD >> 11) & 0x01;
-  int logwin_cc1 = (Vdp2Regs->WCTLD >> 10) & 0x01;
-  int winmode_cc = (Vdp2Regs->WCTLD >> 15) & 0x01;
+  int bwin_cc0 = (fixVdp2Regs->WCTLD >> 9) & 0x01;
+  int logwin_cc0 = (fixVdp2Regs->WCTLD >> 8) & 0x01;
+  int bwin_cc1 = (fixVdp2Regs->WCTLD >> 11) & 0x01;
+  int logwin_cc1 = (fixVdp2Regs->WCTLD >> 10) & 0x01;
+  int winmode_cc = (fixVdp2Regs->WCTLD >> 15) & 0x01;
 
   if (bwin_cc0 || bwin_cc1)
   {
@@ -4647,8 +4651,15 @@ static void EdgeBlack(int gw, int gh)
   glDisable(GL_SCISSOR_TEST);
 }
 
+#ifdef __RETORO_ARENA__
+extern void YuiAdjustPicture(unsigned framebuffer, int x, int y, int width, int height,
+                             int screen_width, int screen_height);
+extern int YuiDrawPicture(unsigned texture, int width, int height, int linear);
+#endif
+
 void YglRender(void)
 {
+  int picture_done = 0;  /* picture settings already applied in the final blit */
   YglLevel *level;
   GLuint cprg = 0;
   int from = 0;
@@ -4776,7 +4787,7 @@ void YglRender(void)
 #endif
 
   // 12.14 CCRTMD                               // TODO: MSB perpxel transparent is not uported yet
-  if (((fixVdp2Regs->CCCTL >> 9) & 0x01) == 0x01 /*&& ((Vdp2Regs->SPCTL >> 12) & 0x3 != 0x03)*/)
+  if (((fixVdp2Regs->CCCTL >> 9) & 0x01) == 0x01 /*&& ((fixVdp2Regs->SPCTL >> 12) & 0x3 != 0x03)*/)
   {
     YglRenderDestinationAlpha();
   }
@@ -4965,14 +4976,18 @@ void YglRender(void)
     glEnable(GL_SCISSOR_TEST);
     glViewport(_Ygl->originx, _Ygl->originy, GlWidth, GlHeight);
     glScissor(_Ygl->originx, _Ygl->originy, GlWidth, GlHeight);
-    YglBlitFramebuffer(_Ygl->fxaa_fbotex, _Ygl->default_fbo, GlWidth, GlHeight);
+#ifdef __RETORO_ARENA__
+    if ((Vdp2TvmdForRender() & 0x8000) && !_Ygl->rotate_screen)
+      picture_done = YuiDrawPicture(_Ygl->fxaa_fbotex, GlWidth, GlHeight, _Ygl->aamode == AA_BILNEAR_FILTER);
+#endif
+    if (!picture_done)
+      YglBlitFramebuffer(_Ygl->fxaa_fbotex, _Ygl->default_fbo, GlWidth, GlHeight);
   }
   else
   {
   }
 render_finish:
   glViewport(_Ygl->originx, _Ygl->originy, GlWidth, GlHeight);
-  EdgeBlack(GlWidth, GlHeight);
   YglUseProgramCached(0);
   glBindBuffer(GL_ARRAY_BUFFER, 0);
   glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
@@ -4983,6 +4998,12 @@ render_finish:
   glDisable(GL_SCISSOR_TEST);
   glDisable(GL_STENCIL_TEST);
   glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+#ifdef __RETORO_ARENA__
+  if (!picture_done && (Vdp2TvmdForRender() & 0x8000))
+    YuiAdjustPicture(_Ygl->default_fbo, _Ygl->originx, _Ygl->originy, GlWidth, GlHeight,
+                     _Ygl->screen_width, _Ygl->screen_height);
+#endif
+  EdgeBlack(GlWidth, GlHeight);
   OSDDisplayMessages(NULL, 0, 0);
   /* RetroAchievements message, drawn every frame independent of the FPS OSD
      (defined only in the retro_arena build) */
@@ -5001,11 +5022,11 @@ render_finish:
 int YglSetupWindow(YglProgram *prg)
 {
 
-  int bwin_cc0 = (Vdp2Regs->WCTLD >> 9) & 0x01;
-  int logwin_cc0 = (Vdp2Regs->WCTLD >> 8) & 0x01;
-  int bwin_cc1 = (Vdp2Regs->WCTLD >> 11) & 0x01;
-  int logwin_cc1 = (Vdp2Regs->WCTLD >> 10) & 0x01;
-  int winmode_cc = (Vdp2Regs->WCTLD >> 15) & 0x01;
+  int bwin_cc0 = (fixVdp2Regs->WCTLD >> 9) & 0x01;
+  int logwin_cc0 = (fixVdp2Regs->WCTLD >> 8) & 0x01;
+  int bwin_cc1 = (fixVdp2Regs->WCTLD >> 11) & 0x01;
+  int logwin_cc1 = (fixVdp2Regs->WCTLD >> 10) & 0x01;
+  int winmode_cc = (fixVdp2Regs->WCTLD >> 15) & 0x01;
 
   /*
     ToDo:
@@ -5127,11 +5148,11 @@ int YglSetupWindow(YglProgram *prg)
 int YglCleanUpWindow(YglProgram *prg)
 {
 
-  int bwin_cc0 = (Vdp2Regs->WCTLD >> 9) & 0x01;
-  int logwin_cc0 = (Vdp2Regs->WCTLD >> 8) & 0x01;
-  int bwin_cc1 = (Vdp2Regs->WCTLD >> 11) & 0x01;
-  int logwin_cc1 = (Vdp2Regs->WCTLD >> 10) & 0x01;
-  int winmode_cc = (Vdp2Regs->WCTLD >> 15) & 0x01;
+  int bwin_cc0 = (fixVdp2Regs->WCTLD >> 9) & 0x01;
+  int logwin_cc0 = (fixVdp2Regs->WCTLD >> 8) & 0x01;
+  int bwin_cc1 = (fixVdp2Regs->WCTLD >> 11) & 0x01;
+  int logwin_cc1 = (fixVdp2Regs->WCTLD >> 10) & 0x01;
+  int winmode_cc = (fixVdp2Regs->WCTLD >> 15) & 0x01;
 
   if (prg->bwin0 == 0 && prg->bwin1 == 0)
   {
@@ -5320,12 +5341,12 @@ void YglRenderDestinationAlpha(void)
   for (i = from; i < _Ygl->vdp1_maxpri + 1; i++)
   {
     int msb_pass = 0;
-    if (((Vdp2Regs->CCCTL >> 6) & 0x01) == 0x01)
+    if (((fixVdp2Regs->CCCTL >> 6) & 0x01) == 0x01)
     {
-      switch ((Vdp2Regs->SPCTL >> 12) & 0x3)
+      switch ((fixVdp2Regs->SPCTL >> 12) & 0x3)
       {
       case 0:
-        if (i <= ((Vdp2Regs->SPCTL >> 8) & 0x07))
+        if (i <= ((fixVdp2Regs->SPCTL >> 8) & 0x07))
         {
           glEnable(GL_BLEND);
           glBlendFuncSeparate(blendfunc_src, blendfunc_dst, GL_ONE, GL_ZERO);
@@ -5336,7 +5357,7 @@ void YglRenderDestinationAlpha(void)
         }
         break;
       case 1:
-        if (i == ((Vdp2Regs->SPCTL >> 8) & 0x07))
+        if (i == ((fixVdp2Regs->SPCTL >> 8) & 0x07))
         {
           glEnable(GL_BLEND);
           glBlendFuncSeparate(blendfunc_src, blendfunc_dst, GL_ONE, GL_ZERO);
@@ -5347,7 +5368,7 @@ void YglRenderDestinationAlpha(void)
         }
         break;
       case 2:
-        if (i >= ((Vdp2Regs->SPCTL >> 8) & 0x07))
+        if (i >= ((fixVdp2Regs->SPCTL >> 8) & 0x07))
         {
           glEnable(GL_BLEND);
           glBlendFuncSeparate(blendfunc_src, blendfunc_dst, GL_ONE, GL_ZERO);

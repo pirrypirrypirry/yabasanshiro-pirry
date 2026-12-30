@@ -79,6 +79,7 @@ extern "C" {
 #include "MenuScreen.h"
 extern "C" void SmpcSetSystemLanguage(int id);   /* smpc.c */
 #include "Preference.h"
+#include "PictureSettings.h"
 #include "RetroAchievements.h"
 
 #define YUI_LOG printf
@@ -294,6 +295,7 @@ int yabauseinit()
   yabauseinit_struct yinit = {};
 
   Preference pre( cdpath );
+  ApplyPictureSettings(ReadPictureSettings(pre));
 
   yinit.m68kcoretype = M68KCORE_MUSASHI;
   yinit.percoretype = PERCORE_DUMMY;

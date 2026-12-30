@@ -368,6 +368,15 @@ vdp2rotationparameter_struct * FASTCALL vdp2RGetParamMode03WithK(vdp2draw_struct
 
 static void FASTCALL Vdp1ReadPriority(vdp1cmd_struct *cmd, int * priority, int * colorcl, int * normal_shadow);
 
+/* 16 bpp sprites (color mode 5) take their color from the texture, so CMDCOLR is unused and may hold
+   leftover data. In mixed RGB/palette mode (SPCTL bit 5) RGB pixels always use priority and color
+   calculation register 0. */
+static INLINE int SpriteIsRgbOnly(const vdp1cmd_struct *cmd)
+{
+  return (fixVdp2Regs->SPCTL & 0x20) && ((cmd->CMDPMOD >> 3) & 0x7) == 5;
+}
+
+
 // out_no_alpha0 is 1 if no alpha-0/end-code texel was written during this decode (texture fully opaque for this command), else 0.
 static void FASTCALL Vdp1ReadTexture(vdp1cmd_struct *cmd, YglSprite *sprite, YglTexture *texture, u8 * out_no_alpha0);
 
@@ -722,6 +731,7 @@ static void FASTCALL Vdp1ReadTexture(vdp1cmd_struct *cmd, YglSprite *sprite, Ygl
   addcolor = ((fixVdp2Regs->CCCTL & 0x540) == 0x140);
 
   Vdp1ReadPriority(cmd, &priority, &colorcl, &nromal_shadow);
+  if (SpriteIsRgbOnly(cmd)) { priority = 0; colorcl = 0; }
   /* sprite->w/h are constant for the whole command: read them once (avoids reloads caused by aliasing with the
         texel stores). Loop counters are int instead of u16. */
   const int spr_w = sprite->w, spr_h = sprite->h;
@@ -5306,6 +5316,7 @@ void VIDOGLVdp1NormalSpriteDraw(u8 * ram, Vdp1 * regs, u8* back_framebuffer)
   tmp |= cmd.CMDSIZE;
   tmp <<= 16;
   tmp |= cmd.CMDPMOD;
+  if (SpriteIsRgbOnly(&cmd)) tmp &= ~((u64)0xFFFF << 32);   /* CMDCOLR is unused */
 
   // Texture cache persistence: source range of the sprite texture in VDP1 VRAM (conservatively the 16 bpp size,
   // overlap is harmless); in LUT color mode the content also depends on the 32-byte color table at CMDCOLR<<3.
@@ -5570,6 +5581,7 @@ void VIDOGLVdp1ScaledSpriteDraw(u8 * ram, Vdp1 * regs, u8* back_framebuffer)
   tmp |= cmd.CMDSIZE;
   tmp <<= 16;
   tmp |= cmd.CMDPMOD;
+  if (SpriteIsRgbOnly(&cmd)) tmp &= ~((u64)0xFFFF << 32);   /* CMDCOLR is unused */
 
   // texture source range for the cache, see VIDOGLVdp1NormalSpriteDraw
   {
@@ -5977,6 +5989,7 @@ void VIDOGLVdp1DistortedSpriteDraw(u8 * ram, Vdp1 * regs, u8* back_framebuffer)
   tmp |= cmd.CMDSIZE;
   tmp <<= 16;
   tmp |= cmd.CMDPMOD;
+  if (SpriteIsRgbOnly(&cmd)) tmp &= ~((u64)0xFFFF << 32);   /* CMDCOLR is unused */
 
   // texture source range for the cache, see VIDOGLVdp1NormalSpriteDraw
   {

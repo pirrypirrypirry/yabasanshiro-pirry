@@ -954,6 +954,9 @@ void MenuScreen::showConfigDialog( PopupButton *parent ){
 
   Popup *popup = parent->popup();    
   popup->setLayout(new GroupLayout(4,2,2,2)); 
+  PopupButton *picture = new SubPopupButton(popup, "Picture settings");
+  showPictureDialog(picture);
+
   new Label(popup, "Resolution");
   ComboBox * cb = new ComboBox(popup);  
   vector<string> items;
@@ -1057,7 +1060,7 @@ void MenuScreen::showConfigDialog( PopupButton *parent ){
 
   /* Rasterise backgrounds of interlaced modes (>= 448 lines) at half height.
      Per game (`interlace half`), default off, takes effect immediately. */
-  new Label(popup, "Interlace (faster)");
+  new Label(popup, "Other settings");
   Button * bih = new Button(popup, "Half-height backgrounds");
   bih->setFlags(Button::ToggleButton);
   bih->setPushed( preference->getInt("interlace half", 0) != 0 );
@@ -1069,8 +1072,18 @@ void MenuScreen::showConfigDialog( PopupButton *parent ){
   });
   cfg_interlace_half_btn_ = bih;
 
-
-
+  /* European games are made for 50 Hz. Per game (`force 50hz`), default off, takes
+     effect immediately. */
+  Button * b50 = new Button(popup, "50 Hz (PAL games)");
+  b50->setFlags(Button::ToggleButton);
+  b50->setPushed( preference->getBool("force 50hz", false) );
+  MenuScreen::tintToggle(b50, b50->pushed());
+  b50->setChangeCallback([this,preference,b50](bool state) {
+    MenuScreen::tintToggle(b50, state);
+    preference->setBool("force 50hz", state);
+    YabauseSetVideoFormat(state ? VIDEOFORMATTYPE_PAL : VIDEOFORMATTYPE_NTSC);
+  });
+  cfg_50hz_btn_ = b50;
 
   ba = new Button(popup,"Rotate screen");
   ba->setFlags(Button::ToggleButton);
@@ -1083,6 +1096,63 @@ void MenuScreen::showConfigDialog( PopupButton *parent ){
   });
   cfg_rotate_screen_btn_ = ba;
 
+}
+
+/* Picture settings (per game): the values are changed with left/right in
+   keyboardEvent() and applied to the finished frame by YuiAdjustPicture(). */
+void MenuScreen::showPictureDialog(PopupButton *parent) {
+  auto *popup = parent->popup();
+  popup->setLayout(new GroupLayout(8, 4, 6, 0));
+  auto *hint = new Label(popup, "Use left and right to adjust");
+  hint->setFixedWidth(222);
+  for (auto &button : picture_buttons_)
+    button = new Button(popup);
+  auto *reset = new Button(popup, "Restore defaults");
+  reset->setCallback([this]() {
+    Preference preference(current_game_path_);
+    auto values = ReadPictureSettings(preference);
+    for (int i = 0; i < PictureControlCount; ++i) {
+      const auto &control = picture_controls[i];
+      if (values[i] != control.neutral) {
+        values[i] = control.neutral;
+        preference.setInt(control.key, control.neutral);
+      }
+    }
+    ApplyPictureSettings(values);
+    updatePictureLabels(values);
+  });
+  parent->setCallback([this, parent]() {
+    Preference preference(current_game_path_);
+    updatePictureLabels(ReadPictureSettings(preference));
+    pushActiveMenu(parent->popup(), parent);
+  });
+  Preference preference(current_game_path_);
+  updatePictureLabels(ReadPictureSettings(preference));
+}
+
+void MenuScreen::updatePictureLabels(const PictureValues &values) {
+  for (int i = 0; i < PictureControlCount; ++i) {
+    const auto &control = picture_controls[i];
+    picture_buttons_[i]->setCaption(std::string(control.label) + ": " +
+        std::to_string(values[i]) + control.suffix);
+  }
+}
+
+void MenuScreen::stepPictureControl(int direction) {
+  for (int i = 0; i < PictureControlCount; ++i) {
+    if (mFocus != picture_buttons_[i]) continue;
+    Preference preference(current_game_path_);
+    auto values = ReadPictureSettings(preference);
+    const auto &control = picture_controls[i];
+    const int next = std::max(control.minimum,
+        std::min(control.maximum, values[i] + direction * control.step));
+    if (values[i] == next) return;
+    values[i] = next;
+    preference.setInt(control.key, next);
+    ApplyPictureSettings(values);
+    updatePictureLabels(values);
+    return;
+  }
 }
 
 void MenuScreen::tintToggle( Button * b, bool on ){
@@ -1121,6 +1191,10 @@ void MenuScreen::refreshConfigSwitches(){
   if( cfg_interlace_half_btn_ != nullptr ){
     cfg_interlace_half_btn_->setPushed( preference->getInt("interlace half", 0) != 0 );
     MenuScreen::tintToggle( cfg_interlace_half_btn_, cfg_interlace_half_btn_->pushed() );
+  }
+  if( cfg_50hz_btn_ != nullptr ){
+    cfg_50hz_btn_->setPushed( preference->getBool("force 50hz", false) );
+    MenuScreen::tintToggle( cfg_50hz_btn_, cfg_50hz_btn_->pushed() );
   }
   if( cfg_rotate_screen_btn_ != nullptr ){
     cfg_rotate_screen_btn_->setPushed( preference->getBool("Rotate screen", false) );
@@ -1684,11 +1758,13 @@ bool MenuScreen::keyboardEvent( std::string & keycode , int scancode, int action
       if (fb != nullptr && (fb == snd_cdda_btn_ || fb == snd_sfx_btn_))
         soundVolStep(fb, -1);
       else if (fb != nullptr && (fb == snd_core_btn_ || fb == snd_core_new_btn_)) soundCoreStep(-1);
+      else if (fb != nullptr) stepPictureControl(-1);
     }else if ( keycode.find("right") != string::npos ) {
       nanogui::Button* fb = dynamic_cast<nanogui::Button*>(mFocus);
       if (fb != nullptr && (fb == snd_cdda_btn_ || fb == snd_sfx_btn_))
         soundVolStep(fb, +1);
       else if (fb != nullptr && (fb == snd_core_btn_ || fb == snd_core_new_btn_)) soundCoreStep(+1);
+      else if (fb != nullptr) stepPictureControl(+1);
     }
 
     if (keycode == "a") {

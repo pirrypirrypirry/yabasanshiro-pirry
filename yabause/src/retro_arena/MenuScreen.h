@@ -32,6 +32,7 @@ using json = nlohmann::json;
 
 
 #include "InputConfig.h"
+#include "PictureSettings.h"
 #include "RetroAchievements.h"
 #include <vector>
 
@@ -222,6 +223,11 @@ protected:
     ComboBox *cfg_rotate_res_cb_ = nullptr;
     Button *cfg_compute_shader_btn_ = nullptr;
     Button *cfg_interlace_half_btn_ = nullptr;
+    Button *cfg_50hz_btn_ = nullptr;
     Button *cfg_rotate_screen_btn_ = nullptr;
+    std::array<Button *, PictureControlCount> picture_buttons_{};
+    void showPictureDialog(PopupButton *parent);
+    void updatePictureLabels(const PictureValues &values);
+    void stepPictureControl(int direction);
 
 };

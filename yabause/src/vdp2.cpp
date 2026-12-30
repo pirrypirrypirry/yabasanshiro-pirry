@@ -184,11 +184,20 @@ static unsigned char s_endless_seen[16384 / 8];
 extern "C" int Vdp1ListEndless(void) {
   if (Vdp1Ram == NULL) return 0;
   memset(s_endless_seen, 0, sizeof(s_endless_seen));
-  u32 addr = 0, ret = 0; int has_ret = 0;
+  u32 addr = 0, ret = 0; int has_ret = 0; int empty_run = 0;
   for (int i = 0; i < 40000; i++) {
     const u32 a = addr & 0x7FFE0;
     const u16 ctrl = T1ReadWord(Vdp1Ram, a);
     if (ctrl & 0x8000) return 0;                                  /* END reached */
+    /* Same end rules as Vdp1DrawCommands: an unknown command aborts the list and
+       four empty slots in a row end it. Unwritten VDP1 RAM is not an endless list. */
+    if (!(ctrl & 0x4000) && (ctrl & 0x000F) > 11) return 0;
+    {
+      int k = 0;
+      if (ctrl == 0) for (k = 2; k < 32 && T1ReadWord(Vdp1Ram, a + k) == 0; k += 2) ;
+      empty_run = (k >= 32) ? empty_run + 1 : 0;
+      if (empty_run >= 4) return 0;
+    }
     if (!has_ret) {
       const u32 k = a >> 5;
       if (s_endless_seen[k >> 3] & (1u << (k & 7))) return 1;     /* loop */

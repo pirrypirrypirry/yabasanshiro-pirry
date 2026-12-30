@@ -795,12 +795,4 @@ int EachClock() {
 }
 
 
-/* Removes a pending (not yet accepted) interrupt from the dynarec core and
-   reports whether it was pending. Caller: scu.c, on IMS writes only. */
-extern "C" int SH2DynRemoveInterruptHit(SH2_struct *context, u8 vector) {
-  DynarecSh2 *pctx = (DynarecSh2*)context->ext;
-  const size_t prev_cnt = pctx->m_IntruptTbl.size();
-  pctx->RemoveInterrupt(vector, 0);
-  return pctx->m_IntruptTbl.size() != prev_cnt;
-}
 

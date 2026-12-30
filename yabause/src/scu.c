@@ -1105,6 +1105,14 @@ static int DmaIndInvalid(scudmainfo_struct * dmainfo) {
   return ScuDmaIllegal(dmainfo);
 }
 
+/* Inside a chain an entry with destination 0 is valid only as the last one (Linkle
+   Liver Story). Without the end mark it is empty memory behind the table: its count 0
+   means 0x100000, and the chain would copy 1 MB per entry without ever ending. */
+static int DmaIndInvalidNext(scudmainfo_struct * dmainfo) {
+  if ((dmainfo->WriteAddress & 0x0FFFFFFF) == 0) return !(dmainfo->ReadAddress & 0x80000000);
+  return DmaIndInvalid(dmainfo);
+}
+
 static void DmaIndReadEntry(scudmainfo_struct *d) {
   d->TransferNumber = MappedMemoryReadLong(d->InDirectAdress, NULL);
   DmaIndCount(d);
@@ -1436,8 +1444,9 @@ void SucDmaCheck(scudmainfo_struct * dma, int time) {
             DmaIndReadEntry(dma);
             {   /* skip invalid entries; an invalid last entry raises DMA-illegal and ends the chain */
               int guard = 4096;
-              while (DmaIndInvalid(dma) && --guard > 0) {
-                if (dma->ReadAddress & 0x80000000) {
+              while (DmaIndInvalidNext(dma)) {
+                /* no valid entry within 4096: the table has no end, give up */
+                if (--guard <= 0 || (dma->ReadAddress & 0x80000000)) {
                   dma->TransferNumber = 0;
                   DmaWriteBack(dma, 1);
                   ScuSendDMAIllegal();
@@ -3006,32 +3015,6 @@ void FASTCALL ScuWriteWord(u32 addr, UNUSED u16 val) {
 
 //////////////////////////////////////////////////////////////////////////////
 
-/* When IMS is written, interrupts already queued to the master but not yet
-   accepted (SR mask too high) must be withdrawn for newly masked sources: on
-   hardware the line drops once the source is masked, while the IST bit stays
-   and fires after unmasking. For each newly masked bit 0..13 remove the entry
-   at the master and, if it was pending there, put it back into the SCU queue
-   (setting IST), so ScuTestInterruptMask fires it on unmasking.
-   Master only: the slave does not get its copies via IMS. */
-extern int SH2DynRemoveInterruptHit(SH2_struct *context, u8 vector);
-static void ImsWithdraw(u32 prev_val, u32 new_)
-{
-   static const u8 lvl[14] = { 0xF,0xE,0xD,0xC,0xB,0xA,0x9,0x8,0x8,0x6,0x6,0x5,0x3,0x2 };
-   const u32 new_masked = new_ & ~prev_val & 0x3FFF;
-   int i;
-   if (new_masked == 0 || SH2Core == NULL || SH2Core->id != 3 /* SH2CORE_DYNAMIC */)
-      return;
-   for (i = 0; i < 14; i++) {
-      if (!(new_masked & (1u << i)))
-         continue;
-      if (SH2DynRemoveInterruptHit(MSH2, (u8)(0x40 + i))) {
-         ScuQueueInterrupt((u8)(0x40 + i), lvl[i], (u16)(1u << i), 1u << i);
-         ScuRegs->IST |= (1u << i);
-      }
-   }
-}
-
-
 void FASTCALL ScuWriteLong(u32 addr, u32 val) {
    addr &= 0xFF;
   //if (addr!= 0xA0)
@@ -3160,11 +3143,12 @@ void FASTCALL ScuWriteLong(u32 addr, u32 val) {
       case 0x80: // DSP Program Control Port
          LOG("scu: wrote %08X to DSP Program Control Port", val);
          {
-         /* PC load (LE) is ignored while the program runs (Ymir) */
+         /* PC load (LE) is ignored while the program keeps running, but a write that
+            stops it loads the PC (Shining Force III aborts a program and reloads) */
          const int dsp_was_running = ScuDsp->ProgControlPort.part.EX;
          ScuDsp->ProgControlPort.all = (ScuDsp->ProgControlPort.all & 0x00FC0000) | (val & 0x060380FF);
 
-         if (ScuDsp->ProgControlPort.part.LE && !dsp_was_running) {
+         if (ScuDsp->ProgControlPort.part.LE && !(dsp_was_running && ScuDsp->ProgControlPort.part.EX)) {
             // set pc
             ScuDsp->PC = (u8)ScuDsp->ProgControlPort.part.P;
             LOG("scu: DSP set pc = %02X", ScuDsp->PC);
@@ -3213,7 +3197,8 @@ void FASTCALL ScuWriteLong(u32 addr, u32 val) {
          ScuRegs->T1MD = val;
          break;
       case 0xA0:
-         ImsWithdraw(ScuRegs->IMS, val);
+         /* An interrupt already passed to the master stays, even if its source is
+            masked again (Rayman polls the pad this way) */
          ScuRegs->IMS = val;
          //LOG("scu\t: IMS = %X PC=%X frame=%d:%d", val, CurrentSH2->regs.PC, yabsys.frame_count,yabsys.LineCount);
          ScuTestInterruptMask();

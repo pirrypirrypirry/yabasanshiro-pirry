@@ -64,6 +64,7 @@ set(yabause_ra_SOURCES
     MenuScreen.cpp
     Preference.h
     Preference.cpp
+    PictureSettings.cpp
     RetroAchievements.cpp
     rcheevos/src/rc_client.c
     rcheevos/src/rc_compat.c

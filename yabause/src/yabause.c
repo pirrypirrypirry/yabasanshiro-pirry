@@ -1191,7 +1191,8 @@ void YabauseSetVideoFormat(int type) {
 #endif
    yabsys.OneFrameTime =
       type ? (yabsys.tickfreq / 50) : (yabsys.tickfreq * 10000 / 600000);
-   Vdp2Regs->TVSTAT = Vdp2Regs->TVSTAT | (type & 0x1);
+   /* Bit 0 tells the game whether this is a PAL console. It must also be cleared again. */
+   Vdp2Regs->TVSTAT = (Vdp2Regs->TVSTAT & ~0x1) | (type & 0x1);
    ScspChangeVideoFormat(type);
    YabauseChangeTiming(yabsys.CurSH2FreqType);
    lastticks = YabauseGetTicks();

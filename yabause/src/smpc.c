@@ -484,8 +484,8 @@ static void SmpcINTBACK(void) {
 
    //we think rayman sets 0x40 so that it breaks the intback command immediately when it blocks, 
    //rather than having to set 0x40 in response to an interrupt
-   /* status report only when IREG0 == 1, not for any value with bit 0 set (Ymir) */
-   if ((SmpcInternalVars->intbackIreg0 = (SmpcRegs->IREG[0] == 1))) {
+   /* Bit 0 alone decides: other bits may be set as well */
+   if ((SmpcInternalVars->intbackIreg0 = (SmpcRegs->IREG[0] & 1))) {
       // Return non-peripheral data
       SmpcInternalVars->firstPeri = 1;
       SmpcInternalVars->intback = (SmpcRegs->IREG[1] & 0x8) >> 3; // does the program want peripheral data too?
@@ -641,8 +641,40 @@ void SmpcExec(s32 t) {
 
 //////////////////////////////////////////////////////////////////////////////
 
+/* Direct controller access (IOSEL bit set) for the standard pad and an empty port. The value depends on the
+   written output, on DDR and on the buttons, so it is computed on every access. Other devices use the old path. */
+static u8 pdr_out[2] = { 0, 0 };
+
+static int SmpcDirectPad(int port) {
+   const PortData_struct * d = port ? &PORTDATA2 : &PORTDATA1;
+   u8 ddr, out, keys;
+
+   if (!(SmpcRegs->IOSEL & (1 << port)))
+      return 0;
+   ddr = SmpcRegs->DDR[port] & 0x7F;
+   out = (pdr_out[port] | ~ddr) & 0x7F;   /* lines that are not driven read as 1 */
+   if (d->data[0] == 0xF0) {
+      SmpcRegs->PDR[port] = (pdr_out[port] & 0x80) | out;
+      return 1;
+   }
+   if (d->data[0] != 0xF1 || d->data[1] != PERPAD)
+      return 0;
+   switch (out & 0x60) {
+      case 0x60: keys = 0x4 | (d->data[3] & 0x8); break;      /* L */
+      case 0x40: keys = d->data[2] & 0xF; break;              /* B C A Start */
+      case 0x20: keys = (d->data[2] >> 4) & 0xF; break;       /* directions */
+      default:   keys = (d->data[3] >> 4) & 0xF; break;       /* Z Y X R */
+   }
+   SmpcRegs->PDR[port] = (pdr_out[port] & 0x80) | 0x10 | (out & (ddr | 0x60)) | (keys & ~ddr);
+   return 1;
+}
+
+//////////////////////////////////////////////////////////////////////////////
+
 u8 FASTCALL SmpcReadByte(u32 addr) {
    addr &= 0x7F;
+   if (addr == 0x75 || addr == 0x77)
+      SmpcDirectPad((addr - 0x75) >> 1);
    if (addr == 0x063) {
      bustmp &= ~0x01;
      bustmp |= SmpcRegs->SF;
@@ -794,6 +826,8 @@ void FASTCALL SmpcWriteByte(u32 addr, u8 val) {
          SmpcRegs->SF &= val;
          return;
       case 0x75: // PDR1
+         pdr_out[0] = val;
+         if (SmpcDirectPad(0)) break;
          // FIX ME (should support other peripherals)
          switch (SmpcRegs->DDR[0] & 0x7F) { // Which Control Method do we use?
             case 0x00:
@@ -829,7 +863,9 @@ void FASTCALL SmpcWriteByte(u32 addr, u8 val) {
                break;
          }
 			break;
-	  case 0x77: // PDR1
+	  case 0x77: // PDR2
+		  pdr_out[1] = val;
+		  if (SmpcDirectPad(1)) break;
 		  // FIX ME (should support other peripherals)
 		  switch (SmpcRegs->DDR[1] & 0x7F) { // Which Control Method do we use?
 		  case 0x00:
@@ -861,6 +897,7 @@ void FASTCALL SmpcWriteByte(u32 addr, u8 val) {
 		  }
 		  break;
 	  case 0x79: // DDR1
+         if (SmpcDirectPad(0)) break;
          switch (SmpcRegs->DDR[0] & 0x7F) { // Which Control Method do we use?
             case 0x00: // Low Nibble of Peripheral ID
             case 0x40: // High Nibble of Peripheral ID
@@ -996,6 +1033,9 @@ int SmpcLoadState(FILE *fp, int version, int size)
       yread(&check, (void *)SmpcInternalVars, sizeof(SmpcInternal), 1, fp);
 
    // Read ID's of currently emulated peripherals(fix me)
+
+   pdr_out[0] = SmpcRegs->PDR[0];
+   pdr_out[1] = SmpcRegs->PDR[1];
 
    return size;
 }

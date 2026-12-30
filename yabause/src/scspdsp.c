@@ -315,6 +315,152 @@ static u32 s_np_gen = 0;
 static int s_np_n = -1, s_np_cnt = 0;
 static u8 s_np_idx[128];
 
+/* Decoded form of the DSP program. Everything that is constant per program (operand addresses, shift amounts, which
+   memory access completes in which step) is resolved once when the program changes instead of once per step and sample.
+   The first and the last step of a sample still run through dsp_step(), so the state kept between samples is the same. */
+enum {
+  DO_XSEL = 1, DO_BSEL = 2, DO_NEGB = 4, DO_ZERO = 8,
+  DO_HOLD = 0x10,      /* input address without a source: keeps the previous input */
+  DO_YRL = 0x20,
+  DO_SHIFT = 0x40,     /* the shifter output is used by this step */
+  DO_SAT = 0x80, DO_EWT = 0x100, DO_TWT = 0x200, DO_FRCL = 0x400, DO_SH3 = 0x800,
+  DO_IWT = 0x1000,
+  DO_RD = 0x2000,      /* the read started by the previous step completes here */
+  DO_RDNF = 0x4000,    /* ... without float conversion */
+  DO_WR = 0x8000,      /* the write started by the previous step completes here */
+  DO_ADDR = 0x10000,   /* starts a memory access */
+  DO_MWT = 0x20000, DO_NOFL = 0x40000, DO_ADREB = 0x80000, DO_TABLE = 0x100000, DO_ADRL = 0x200000,
+  DO_MEM = DO_IWT | DO_RD | DO_WR | DO_ADDR | DO_ADRL
+};
+struct dsp_op {
+  const s32* in; const u16* y; u32 f;
+  u8 ish, tra, twa, sh, ewa, iwa, masa, nxadr;
+};
+static struct dsp_op s_op[128];
+static int s_op_ok = 0;
+static const ScspDsp* s_op_dsp = NULL;
+static s32 s_op_exts[2];
+static u16 s_op_y[3];       /* Y sources that change while the program runs: FRC, Y_REG >> 11, Y_REG >> 4 */
+
+static void dsp_decode(const ScspDsp* dsp, const u8* idx, int cnt)
+{
+  int k;
+  s_op_dsp = dsp;
+  s_op_ok = cnt >= 3;
+  for (k = 0; k < cnt; k++) {
+    union ScspDspInstruction i, p;
+    struct dsp_op* o = &s_op[k];
+    u32 f = 0;
+    i.all = dsp->mpro[idx[k]];
+    p.all = k ? dsp->mpro[idx[k - 1]] : 0;
+    if (i.part.mrd && i.part.mwt) s_op_ok = 0;   /* the write would stay pending for another step */
+    o->ish = 0;
+    if (!(i.part.ira & 0x20)) o->in = &dsp->mems[i.part.ira & 0x1F];
+    else if (!(i.part.ira & 0x10)) { o->in = &dsp->mixs[i.part.ira & 0xF]; o->ish = 4; }
+    else if (!(i.part.ira & 0xE)) { o->in = &s_op_exts[i.part.ira & 1]; o->ish = 8; }
+    else { o->in = &s_op_exts[0]; f |= DO_HOLD; }
+    o->y = i.part.ysel == 1 ? &dsp->coef[i.part.coef] : &s_op_y[i.part.ysel ? i.part.ysel - 1 : 0];
+    o->tra = i.part.tra; o->twa = i.part.twa; o->ewa = i.part.ewa; o->iwa = i.part.iwa;
+    o->masa = i.part.masa; o->nxadr = i.part.nxadr;
+    o->sh = i.part.shift0 ^ i.part.shift1;
+    if (i.part.xsel) f |= DO_XSEL;
+    if (i.part.bsel) f |= DO_BSEL;
+    if (i.part.negb) f |= DO_NEGB;
+    if (i.part.zero) f |= DO_ZERO;
+    if (i.part.yrl) f |= DO_YRL;
+    if (!i.part.shift1) f |= DO_SAT;
+    if (i.part.shift0 & i.part.shift1) f |= DO_SH3;
+    if (i.part.ewt) f |= DO_EWT | DO_SHIFT;
+    if (i.part.twt) f |= DO_TWT | DO_SHIFT;
+    if (i.part.frcl) f |= DO_FRCL | DO_SHIFT;
+    if (i.part.iwt) f |= DO_IWT;
+    if (p.part.mrd) f |= p.part.nofl ? DO_RD | DO_RDNF : DO_RD;
+    else if (p.part.mwt) f |= DO_WR;
+    if (i.part.mrd || i.part.mwt) f |= DO_ADDR;
+    if (i.part.mwt) f |= DO_MWT | DO_SHIFT;
+    if (i.part.nofl) f |= DO_NOFL;
+    if (i.part.adreb) f |= DO_ADREB;
+    if (i.part.table) f |= DO_TABLE;
+    if (i.part.adrl) f |= (f & DO_SH3) ? DO_ADRL | DO_SHIFT : DO_ADRL;
+    o->f = f;
+  }
+}
+
+/* Steps 1 .. cnt-2 of one sample. */
+static void dsp_run_decoded(ScspDsp* dsp, struct dsp_reg* r, int cnt, u16* ram16, u32 mdec_ct, u32 ring_mask, u32 rbp12)
+{
+  s32* const temp = dsp->temp;
+  s32 inputs = r->inputs;
+  u32 sr = r->shift_reg, read_value = r->read_value, write_value = r->write_value, io_addr = r->io_addr;
+  u32 adrs = r->adrs_reg;
+  const struct dsp_op* o = &s_op[1];
+  const struct dsp_op* const end = &s_op[cnt - 1];
+
+  s_op_exts[0] = dsp->exts[0]; s_op_exts[1] = dsp->exts[1];
+  s_op_y[0] = r->frc_reg;
+  s_op_y[1] = (u16)((r->y_reg >> 11) & 0x1FFF);
+  s_op_y[2] = (u16)((r->y_reg >> 4) & 0x0FFF);
+
+  for (; o != end; o++) {
+    const u32 f = o->f;
+    const s32 t = sign_x_to_s32(24, temp[(o->tra + mdec_ct) & 0x7F]);
+    const s32 y = sign_x_to_s32(13, *o->y);
+    s32 in, x, b, s = 0;
+
+    if (__builtin_expect(!(f & DO_HOLD), 1)) inputs = (s32)((u32)*o->in << o->ish);
+    in = sign_x_to_s32(24, inputs);
+    x = (f & DO_XSEL) ? in : t;
+    b = (f & DO_BSEL) ? (s32)sr : t;
+    b = (f & DO_NEGB) ? -b : b;
+    b = (f & DO_ZERO) ? 0 : b;
+
+    if (f & DO_SHIFT) {
+      s = (s32)((u32)sign_x_to_s32(26, sr) << o->sh);
+      if (f & DO_SAT) {
+        s = s > 0x7FFFFF ? 0x7FFFFF : s;
+        s = s < -0x800000 ? -0x800000 : s;
+      }
+      s &= 0xFFFFFF;
+      if (f & DO_TWT) temp[(o->twa + mdec_ct) & 0x7F] = s;
+      if (f & DO_EWT) dsp->efreg[o->ewa] = (s16)(s >> 8);
+      if (f & DO_FRCL) s_op_y[0] = (f & DO_SH3) ? (u16)(s & 0xFFF) : (u16)(s >> 11);
+    }
+
+    sr = ((u32)(((s64)y * x) >> 12) + (u32)b) & 0x3FFFFFF;
+
+    if (f & DO_YRL) {
+      r->y_reg = in & 0xFFFFFF;
+      s_op_y[1] = (u16)((r->y_reg >> 11) & 0x1FFF);
+      s_op_y[2] = (u16)((r->y_reg >> 4) & 0x0FFF);
+    }
+
+    if (f & DO_MEM) {
+      if (f & DO_IWT) dsp->mems[o->iwa] = read_value;
+      if (f & DO_RD) {
+        const u16 v = ram16[io_addr];
+        read_value = (f & DO_RDNF) ? (u32)(v << 8) : (u32)float_to_int(v);
+      }
+      else if (f & DO_WR) {
+        if (!(io_addr & 0x40000)) ram16[io_addr] = write_value;
+      }
+      if (f & DO_ADDR) {
+        u32 a = (u32)dsp->madrs[o->masa] + o->nxadr;
+        if (f & DO_ADREB) a += sign_x_to_s32(12, adrs);
+        if (!(f & DO_TABLE)) a = (a + mdec_ct) & ring_mask;
+        io_addr = ((a & 0xFFFF) + rbp12) & 0x3FFFF;
+        if (f & DO_MWT) write_value = (f & DO_NOFL) ? (u32)(s >> 8) : int_to_float(s);
+      }
+      if (f & DO_ADRL) adrs = (f & DO_SH3) ? (u16)(s >> 12) : (u16)((in >> 16) & 0xFFF);
+    }
+  }
+
+  o = end - 1;
+  r->inputs = inputs; r->frc_reg = s_op_y[0]; r->adrs_reg = (u16)adrs; r->shift_reg = sr;
+  r->read_value = read_value; r->write_value = write_value; r->io_addr = io_addr;
+  r->write_pending = (o->f & DO_MWT) ? 1 : 0;
+  r->read_pending = ((o->f & (DO_ADDR | DO_MWT)) == DO_ADDR) ? ((o->f & DO_NOFL) ? 2 : 1) : 0;
+}
+
 /* Runs all n steps of one sample in a single loop (no call per step). */
 void ScspDspRunSample(ScspDsp* dsp, int n, u8 * sound_ram)
 {
@@ -331,11 +477,23 @@ void ScspDspRunSample(ScspDsp* dsp, int n, u8 * sound_ram)
       if (!(i > 1 && dsp->mpro[i] == 0 && dsp->mpro[i - 1] == 0 && dsp->mpro[i - 2] == 0))
         s_np_idx[c++] = (u8)i;
     s_np_cnt = c; s_np_n = n; s_np_gen = gen;
+    dsp_decode(dsp, s_np_idx, c);
   }
   {
     struct dsp_reg r;   /* load once, store once */
     dsp_reg_load(&r, dsp);
-    for (k = 0; k < s_np_cnt; k++)
+    k = 0;
+    if (s_op_ok && s_op_dsp == dsp) {
+      const u32 f = s_op[1].f;
+      dsp_step(dsp, &r, dsp->mpro[s_np_idx[0]], ram16, mdec_ct, ring_mask, rbp12);
+      k = 1;
+      /* Only with the accesses the decoder expects (an older program may have left one pending). */
+      if (!r.read_pending == !(f & DO_RD) && !r.write_pending == !(f & DO_WR)) {
+        dsp_run_decoded(dsp, &r, s_np_cnt, ram16, mdec_ct, ring_mask, rbp12);
+        k = s_np_cnt - 1;
+      }
+    }
+    for (; k < s_np_cnt; k++)
       dsp_step(dsp, &r, dsp->mpro[s_np_idx[k]], ram16, mdec_ct, ring_mask, rbp12);
     dsp_reg_sichern(dsp, &r);
   }
